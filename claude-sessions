@@ -1,6 +1,6 @@
 #!/bin/bash
 # claude-sessions: every running Claude Code session at a glance, and a jump to the one you pick.
-# https://github.com/adkein/claude-code-sessions
+# https://github.com/adkein/tmux-claude-sessions
 
 # Appended, not prepended, so an explicit PATH (tests, wrappers) still wins
 PATH="$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin"

@@ -1,8 +1,8 @@
-# claude-code-sessions
+# tmux-claude-sessions
 
-Every running [Claude Code](https://claude.com/claude-code) session at a glance (project, branch, title, state), and a keypress to jump to the one you pick.
+A tmux popup showing every running [Claude Code](https://claude.com/claude-code) session at a glance (project, branch, title, state), and a keypress to jump to the one you pick.
 
-A companion to [claude-code-notify](https://github.com/adkein/claude-code-notify): notify tells you when one session needs you, and this shows all of them at once.
+A companion to [tmux-claude-notify](https://github.com/adkein/tmux-claude-notify): notify tells you when one session needs you, and this shows all of them at once.
 
 ```
 STATE      AGE  WINDOW  PROJECT     BRANCH         TITLE
@@ -39,9 +39,37 @@ All of that takes about a tenth of a second.
 
 ## Install
 
+### With TPM
+
+If you use the [tmux plugin manager](https://github.com/tmux-plugins/tpm), add this to `~/.tmux.conf`:
+
+```
+set -g @plugin 'adkein/tmux-claude-sessions'
+```
+
+Then press `prefix + I` to install it. That sets up the popup key. To also use `claude-sessions` from a shell, link it onto your PATH:
+
 ```sh
-git clone https://github.com/adkein/claude-code-sessions.git
-cd claude-code-sessions
+ln -s ~/.tmux/plugins/tmux-claude-sessions/claude-sessions ~/.local/bin/
+```
+
+Options go in `~/.tmux.conf` above the `run '~/.tmux/plugins/tpm/tpm'` line:
+
+| Option | Default | |
+|---|---|---|
+| `@claude-sessions-key` | `S` | The key after your prefix |
+| `@claude-sessions-width` | `90%` | Popup width |
+| `@claude-sessions-height` | `50%` | Popup height |
+
+```
+set -g @claude-sessions-key 'g'
+```
+
+### Without TPM
+
+```sh
+git clone https://github.com/adkein/tmux-claude-sessions.git
+cd tmux-claude-sessions
 ./install.sh
 ```
 
@@ -51,21 +79,13 @@ This copies `claude-sessions` to `~/.local/bin` and prints a line to add to `~/.
 bind-key S display-popup -E -w 90% -h 50% "/Users/you/.local/bin/claude-sessions --popup"
 ```
 
-Then reload tmux's config: `tmux source-file ~/.tmux.conf`.
+Then reload tmux's config: `tmux source-file ~/.tmux.conf`. The installer doesn't edit your tmux config or your Claude Code settings.
 
-The installer doesn't edit your tmux config or your Claude Code settings.
+To use another key, run `./install.sh --key g`. The installer checks your running tmux and warns you if the key is already bound. To install somewhere other than `~/.local/bin`, run `./install.sh --prefix /some/dir`.
 
 ### Choosing the key
 
-The default is `prefix + S`. If you already use that key, pick another:
-
-```sh
-./install.sh --key g
-```
-
-The installer checks your running tmux and warns you if the key is already bound. Some keys tmux binds by default include `c`, `C`, `s`, `w`, `j`, and the arrow keys.
-
-To install somewhere other than `~/.local/bin`: `./install.sh --prefix /some/dir`.
+The default is `prefix + S`. Keys are case-sensitive, so that's Shift+S. Lowercase `prefix + s` is tmux's own session list. Some keys tmux binds by default include `c`, `C`, `s`, `w`, `j`, and the arrow keys, so avoid those unless you mean to replace them.
 
 ## Use
 
@@ -101,7 +121,7 @@ tmux runs it every `status-interval` seconds (15 by default) in the background, 
 
 ## Limitations
 
-- `waiting` doesn't say which tool needs approval. Claude Code only reports "input needed". [claude-code-notify](https://github.com/adkein/claude-code-notify)'s notification names the tool.
+- `waiting` doesn't say which tool needs approval. Claude Code only reports "input needed". [tmux-claude-notify](https://github.com/adkein/tmux-claude-notify)'s notification names the tool.
 - AGE is the time since the session started, not the time it has spent in its current state. Claude Code doesn't report the latter.
 - Sessions outside tmux are listed, but there's no pane to jump to.
 - Jumping a suspended session's row takes you to its pane, where you'll see whatever is running in the foreground. Use `fg` there to bring it back, or end it.
@@ -113,18 +133,16 @@ For development you also need `git`, for the test repos, and [shellcheck](https:
 
 ```sh
 ./test/run.sh                                        # tests
-shellcheck claude-sessions install.sh test/run.sh    # lint
+shellcheck claude-sessions claude-sessions.tmux install.sh test/run.sh    # lint
 ```
 
 The tests run the script against stand-in `claude`, `ps` and `tmux` commands and real temporary git repos. Neither Claude Code nor tmux has to be running.
 
 ## Uninstall
 
-```sh
-./install.sh --uninstall
-```
+With TPM, remove the `@plugin` line from `~/.tmux.conf` and press `prefix + alt-u`.
 
-Then remove the `claude-sessions` lines from `~/.tmux.conf`.
+Without TPM, run `./install.sh --uninstall`, then remove the `claude-sessions` lines from `~/.tmux.conf`.
 
 ## License
 

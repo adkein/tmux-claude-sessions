@@ -76,6 +76,8 @@ cat >"$work/bin/tmux" <<EOF
 if [[ \$1 == list-panes ]]; then
   [[ -n \${FAKE_TMUX_DOWN:-} ]] && exit 1
   cat "$work/panes.txt"
+elif [[ \$1 == show-option ]]; then
+  [[ \$3 == @claude-sessions-key ]] && echo "\${FAKE_TMUX_KEY:-}"
 else
   echo "\$*" >>"$work/tmux.log"
 fi
@@ -137,6 +139,14 @@ check "numbered picker jumps to the chosen row" "switch-client -t %4 ; select-wi
 check "no tmux server: still lists sessions" "5:0" "$(FAKE_TMUX_DOWN=1 cs --json | jq -r '"\(length):\(map(select(.tmux)) | length)"')"
 out=$(FAKE_CLAUDE_FAIL=1 cs 2>&1); status=$?
 check "claude agents failure is reported" "1:1" "$status:$(grep -c 'claude agents --json' <<<"$out")"
+
+# --- TPM entry point ------------------------------------------------------------
+: >"$work/tmux.log"
+PATH="$work/bin:/usr/bin:/bin" "$root/claude-sessions.tmux"
+check "tpm: binds S by default" "bind-key S display-popup -E -w 90% -h 50% $root/claude-sessions --popup" "$(cat "$work/tmux.log")"
+: >"$work/tmux.log"
+FAKE_TMUX_KEY=g PATH="$work/bin:/usr/bin:/bin" "$root/claude-sessions.tmux"
+check "tpm: honors @claude-sessions-key" "bind-key g" "$(cut -d' ' -f1-2 "$work/tmux.log")"
 
 # --- installer --------------------------------------------------------------
 dest="$work/install-bin"
