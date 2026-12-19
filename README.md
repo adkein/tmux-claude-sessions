@@ -108,11 +108,14 @@ tmux runs it every `status-interval` seconds (15 by default) in the background, 
 
 ## Tests
 
+For development you also need `git`, for the test repos, and [shellcheck](https://www.shellcheck.net), for linting: `brew install shellcheck`.
+
 ```sh
-./test/run.sh
+./test/run.sh                                        # tests
+shellcheck claude-sessions install.sh test/run.sh    # lint
 ```
 
-The tests run the script against stand-in `claude`, `ps` and `tmux` commands and real temporary git repos. The scripts are checked with [shellcheck](https://www.shellcheck.net).
+The tests run the script against stand-in `claude`, `ps` and `tmux` commands and real temporary git repos. Neither Claude Code nor tmux has to be running.
 
 ## Uninstall
 
