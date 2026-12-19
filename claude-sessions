@@ -1,0 +1,213 @@
+#!/bin/bash
+# claude-sessions: every running Claude Code session at a glance, and a jump to the one you pick.
+# https://github.com/adkein/claude-code-sessions
+
+# Appended, not prepended, so an explicit PATH (tests, wrappers) still wins
+PATH="$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin"
+
+self="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
+
+usage() {
+  cat <<'EOF'
+Usage:
+  claude-sessions              print a table of the running Claude Code sessions
+  claude-sessions --popup      pick a session (fzf, or a numbered list) and jump to it
+  claude-sessions --json       the same data as JSON, for other tools
+  claude-sessions --summary    a short count for the tmux status line, e.g. "⚠1 ✓2 …1"
+  claude-sessions jump <id>    focus a session's tmux pane; <id> is a pid, a session id or its prefix
+EOF
+}
+
+die() {
+  echo "claude-sessions: $*" >&2
+  exit 1
+}
+
+# The sessions as a JSON array, sorted by urgency, with tmux location, branch and process state added
+sessions_json() {
+  command -v jq >/dev/null || die "jq not found; install it with: brew install jq"
+  command -v claude >/dev/null || die "claude not found on PATH"
+
+  local agents
+  if ! agents=$(claude agents --json 2>/dev/null) || ! jq -e 'type == "array"' >/dev/null 2>&1 <<<"$agents"; then
+    die "\`claude agents --json\` failed; it needs a recent Claude Code"
+  fi
+
+  # The whole process table, so we can walk from each session up to its tmux pane's shell
+  local procs panes="" branches
+  procs=$(ps -A -o pid=,ppid=,stat= 2>/dev/null)
+  if command -v tmux >/dev/null; then
+    panes=$(tmux list-panes -a -F '#{pane_pid}	#{pane_id}	#{session_name}	#{window_index}	#{window_name}	#{automatic-rename}' 2>/dev/null)
+  fi
+  branches=$(jq -r '[.[].cwd] | unique[]' <<<"$agents" | while IFS= read -r cwd; do
+    printf '%s\t%s\n' "$cwd" "$(git --no-optional-locks -C "$cwd" branch --show-current 2>/dev/null)"
+  done)
+
+  jq --arg procs "$procs" --arg panes "$panes" --arg branches "$branches" --argjson now "$(date +%s)" '
+    def lines($text): $text | split("\n") | map(select(length > 0));
+    def table($text; f): lines($text) | map(f) | from_entries;
+
+    table($procs; capture("^\\s*(?<pid>\\d+)\\s+(?<ppid>\\d+)\\s+(?<stat>\\S+)") | {key: .pid, value: .}) as $P
+    | table($panes; split("\t") | {key: .[0], value: {pane_id: .[1], session: .[2], window_index: .[3], window_name: .[4], auto_named: (.[5] == "1")}}) as $T
+    | table($branches; split("\t") | {key: .[0], value: (.[1] // "")}) as $B
+
+    # Usually the parent is the pane shell, but claude may be started through a wrapper
+    | def pane_of($pid; $hops):
+        if $hops == 0 or $pid == null then null
+        elif $T[$pid] then $T[$pid]
+        else pane_of($P[$pid].ppid; $hops - 1) end;
+
+      def state($status; $stat):
+        if ($stat // "") | startswith("T") then "suspended"
+        elif $status == "busy" then "working"
+        else $status end;
+
+      {waiting: 0, idle: 1, working: 2, suspended: 3} as $rank
+
+    | map(
+        (.pid | tostring) as $pid
+        | pane_of($P[$pid].ppid; 8) as $pane
+        | ((.startedAt // 0) / 1000 | floor) as $started
+        | {
+            pid,
+            session_id: .sessionId,
+            title: .name,
+            state: state(.status; $P[$pid].stat),
+            waiting_for: .waitingFor,
+            cwd,
+            project: (.cwd | split("/") | last),
+            branch: ($B[.cwd] | if . == "" then null else . end),
+            started_at: $started,
+            age_seconds: ($now - $started),
+            kind,
+            tmux: (if $pane then
+                     {pane_id: $pane.pane_id, session: $pane.session, window_index: $pane.window_index, window_name: $pane.window_name,
+                      # tmux names an unnamed window after the running binary, which for claude is its version number
+                      label: (if $pane.auto_named then "\($pane.session):\($pane.window_index)" else $pane.window_name end)}
+                   else null end)
+          })
+    | sort_by($rank[.state] // 4, .started_at)
+  ' <<<"$agents"
+}
+
+# Tab-separated rows (pid first, then the visible columns), header included
+rows() {
+  jq -r '
+    def age: if . < 60 then "\(.)s" elif . < 3600 then "\(. / 60 | floor)m"
+             elif . < 86400 then "\(. / 3600 | floor)h" else "\(. / 86400 | floor)d" end;
+    ["", "STATE", "AGE", "WINDOW", "PROJECT", "BRANCH", "TITLE"],
+    (.[] | [.pid, .state, (.age_seconds | age), (.tmux.label // "-"), .project, (.branch // "-"),
+            ((.title // "")[:70] + (if .waiting_for then "  (\(.waiting_for))" else "" end))])
+    | @tsv'
+}
+
+# Aligns the columns; with_id keeps the pid as a hidden first field for fzf
+render() {
+  local color=$1 with_id=$2
+  awk -F'\t' -v color="$color" -v with_id="$with_id" '
+    { n = NR; row[n] = $0; for (i = 2; i < NF; i++) if (length($i) > w[i]) w[i] = length($i) }
+    END {
+      split("waiting:1;33 idle:32 working:2 suspended:31", pairs, " ")
+      for (p in pairs) { split(pairs[p], kv, ":"); sgr[kv[1]] = kv[2] }
+      for (r = 1; r <= n; r++) {
+        nf = split(row[r], f, "\t")
+        line = ""
+        for (i = 2; i <= nf; i++) {
+          cell = (i < nf) ? sprintf("%-" w[i] "s  ", f[i]) : f[i]
+          if (color && r == 1) cell = "\033[1m" cell "\033[0m"
+          else if (color && i == 2 && (f[2] in sgr)) cell = "\033[" sgr[f[2]] "m" cell "\033[0m"
+          line = line cell
+        }
+        print (with_id ? f[1] "\t" : "") line
+      }
+    }'
+}
+
+use_color() { [[ -z ${NO_COLOR:-} ]] && { [[ $1 == always ]] || [[ -t 1 ]]; }; }
+
+table() {
+  local json color=0
+  json=$(sessions_json) || exit 1
+  use_color auto && color=1
+  if [[ $(jq length <<<"$json") == 0 ]]; then
+    echo "No Claude Code sessions running."
+    return
+  fi
+  rows <<<"$json" | render "$color" 0
+}
+
+# Rows for the picker: the pid, a tab, then the colored row
+picker_lines() {
+  local json color=0
+  json=$(sessions_json) || exit 1
+  use_color always && color=1
+  rows <<<"$json" | render "$color" 1
+}
+
+popup() {
+  local lines
+  lines=$(picker_lines) || { read -r -n 1 -s -p "Press any key to close."; exit 1; }
+  if [[ $(wc -l <<<"$lines") -le 1 ]]; then
+    echo "No Claude Code sessions running."
+    read -r -n 1 -s -p "Press any key to close."
+    return
+  fi
+
+  local choice
+  if command -v fzf >/dev/null && [[ -z ${CLAUDE_SESSIONS_NO_FZF:-} ]]; then
+    choice=$(fzf --ansi --delimiter='\t' --with-nth=2.. --header-lines=1 --no-sort --layout=reverse \
+      --prompt='session> ' --header='enter: jump   ctrl-r: refresh   esc: close' \
+      --bind "ctrl-r:reload($(printf '%q' "$self") --picker-lines)" <<<"$lines") || return 0
+  else
+    local i=0 line ids=()
+    while IFS= read -r line; do
+      if [[ $i == 0 ]]; then
+        printf '     %s\n' "${line#*$'\t'}"
+      else
+        ids+=("${line%%$'\t'*}")
+        printf '%3d) %s\n' "$i" "${line#*$'\t'}"
+      fi
+      i=$((i + 1))
+    done <<<"$lines"
+    local n
+    read -r -p "Jump to (number, Enter to cancel): " n
+    [[ $n =~ ^[0-9]+$ ]] && ((n >= 1 && n <= ${#ids[@]})) || return 0
+    choice=${ids[$((n - 1))]}
+  fi
+  jump "${choice%%$'\t'*}"
+}
+
+jump() {
+  local id=$1 json match pane
+  [[ -n $id ]] || die "usage: claude-sessions jump <pid or session id>"
+  json=$(sessions_json) || exit 1
+  # A session id can belong to two processes (one suspended); prefer the live one
+  match=$(jq -c --arg id "$id" '
+    map(select((.pid | tostring) == $id or (.session_id // "" | startswith($id))))
+    | sort_by(.state == "suspended") | first // empty' <<<"$json")
+  [[ -n $match ]] || die "no running session matches $id"
+  pane=$(jq -r '.tmux.pane_id // empty' <<<"$match")
+  [[ -n $pane ]] || die "that session isn't running in tmux, so there's no pane to jump to"
+  tmux switch-client -t "$pane" \; select-window -t "$pane" \; select-pane -t "$pane"
+}
+
+# Silent on any failure: tmux shows whatever this prints in the status line
+summary() {
+  sessions_json 2>/dev/null | jq -r '
+    [ (map(select(.state == "waiting")) | length | select(. > 0) | "⚠\(.)"),
+      (map(select(.state == "idle"))    | length | select(. > 0) | "✓\(.)"),
+      (map(select(.state == "working")) | length | select(. > 0) | "…\(.)") ]
+    | join(" ")' 2>/dev/null
+  return 0
+}
+
+case "${1:-}" in
+  "") table ;;
+  --json) sessions_json ;;
+  --popup) popup ;;
+  --picker-lines) picker_lines ;;
+  --summary) summary ;;
+  jump) jump "${2:-}" ;;
+  -h | --help) usage ;;
+  *) usage >&2; exit 2 ;;
+esac
