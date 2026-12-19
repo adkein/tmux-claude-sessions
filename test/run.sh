@@ -31,13 +31,15 @@ ms() { echo $(((now - $1) * 1000)); }
 # 1003 idle, not in tmux, no git repo
 # 1004 the same session as 1001, suspended (stat T)
 # 1005 idle, pane %4
+# 1006 suspended with no live copy, pane %4
 cat >"$work/agents.json" <<EOF
 [
   {"pid": 1001, "cwd": "$work/repo-a", "kind": "interactive", "startedAt": $(ms 300), "sessionId": "aaaa-1111", "name": "Fix login redirect loop", "status": "waiting", "waitingFor": "input needed"},
   {"pid": 1002, "cwd": "$work/repo-b", "kind": "interactive", "startedAt": $(ms 120), "sessionId": "bbbb-2222", "name": "Refactor nav component", "status": "busy"},
   {"pid": 1003, "cwd": "$work/no-git", "kind": "interactive", "startedAt": $(ms 7200), "sessionId": "cccc-3333", "name": "Investigate flaky test", "status": "idle"},
   {"pid": 1004, "cwd": "$work/repo-a", "kind": "interactive", "startedAt": $(ms 90000), "sessionId": "aaaa-1111", "name": "Fix login redirect loop", "status": "idle"},
-  {"pid": 1005, "cwd": "$work/repo-b", "kind": "interactive", "startedAt": $(ms 600), "sessionId": "dddd-4444", "name": "Update install section", "status": "idle"}
+  {"pid": 1005, "cwd": "$work/repo-b", "kind": "interactive", "startedAt": $(ms 600), "sessionId": "dddd-4444", "name": "Update install section", "status": "idle"},
+  {"pid": 1006, "cwd": "$work/repo-b", "kind": "interactive", "startedAt": $(ms 90000), "sessionId": "eeee-5555", "name": "Old experiment", "status": "idle"}
 ]
 EOF
 
@@ -52,6 +54,7 @@ cat >"$work/ps.txt" <<'EOF'
  1003   503 S+
  1004   501 T
  1005   504 S+
+ 1006   504 T
 EOF
 
 printf '%s\n' \
@@ -83,19 +86,22 @@ cs() { PATH="$work/bin:/usr/bin:/bin" "$root/claude-sessions" "$@"; }
 
 # --- tests ----------------------------------------------------------------
 json=$(cs --json)
-check "sorted by urgency, then oldest first" "1001 1003 1005 1002 1004" "$(jq -r 'map(.pid) | join(" ")' <<<"$json")"
+check "sorted by urgency, then oldest first" "1001 1003 1005 1002 1006" "$(jq -r 'map(.pid) | join(" ")' <<<"$json")"
 check "states" "waiting idle idle working suspended" "$(jq -r 'map(.state) | join(" ")' <<<"$json")"
-check "window labels (auto-named window shows session:index)" "api - docs work:3 api" "$(jq -r 'map(.tmux.label // "-") | join(" ")' <<<"$json")"
+check "window labels (auto-named window shows session:index)" "api - docs work:3 docs" "$(jq -r 'map(.tmux.label // "-") | join(" ")' <<<"$json")"
 check "pane found through a wrapper process" "%2" "$(jq -r '.[] | select(.pid == 1002) | .tmux.pane_id' <<<"$json")"
 check "branches, null outside git" "fix-login-bug null main" "$(jq -r '[.[0,1,2].branch] | map(. // "null") | join(" ")' <<<"$json")"
 check "project is the folder name" "repo-a" "$(jq -r '.[0].project' <<<"$json")"
 check "waiting_for passed through" "input needed" "$(jq -r '.[0].waiting_for' <<<"$json")"
+check "suspended copy folded into its live row" "[1004]" "$(jq -c '.[] | select(.pid == 1001) | .suspended_pids' <<<"$json")"
+check "suspended copy has no row of its own" "0" "$(jq '[.[] | select(.pid == 1004)] | length' <<<"$json")"
+check "a lone suspended session keeps its row" "suspended" "$(jq -r '.[] | select(.pid == 1006) | .state' <<<"$json")"
 check "age in seconds" "1" "$(jq -r '.[] | select(.pid == 1003) | .age_seconds | (. >= 7200 and . < 7260) | if . then 1 else 0 end' <<<"$json")"
 
 table=$(cs)
 check "table: header" "STATE" "$(head -1 <<<"$table" | awk '{print $1}')"
 check "table: one row per session" "6" "$(wc -l <<<"$table" | tr -d ' ')"
-check "table: waiting first, with what it waits for" "1" "$(sed -n 2p <<<"$table" | grep -c '^waiting .*Fix login redirect loop  (input needed)$')"
+check "table: waiting first, with what it waits for" "1" "$(sed -n 2p <<<"$table" | grep -c '^waiting .*Fix login redirect loop  (input needed)  (+1 suspended)$')"
 check "table: ages" "5m 2h 10m 2m 1d" "$(tail -n +2 <<<"$table" | awk '{print $2}' | paste -sd' ' -)"
 check "table: no color when not a terminal" "0" "$(grep -c $'\033' <<<"$table")"
 
@@ -112,8 +118,12 @@ cs jump 1005
 check "jump by pid" "switch-client -t %4 ; select-window -t %4 ; select-pane -t %4" "$(cat "$work/tmux.log")"
 
 : >"$work/tmux.log"
+cs jump 1004
+check "jump by a folded suspended pid goes to its live pane" "switch-client -t %1 ; select-window -t %1 ; select-pane -t %1" "$(cat "$work/tmux.log")"
+
+: >"$work/tmux.log"
 cs jump aaaa
-check "jump by session id prefix prefers the live process" "switch-client -t %1 ; select-window -t %1 ; select-pane -t %1" "$(cat "$work/tmux.log")"
+check "jump by session id prefix" "switch-client -t %1 ; select-window -t %1 ; select-pane -t %1" "$(cat "$work/tmux.log")"
 
 out=$(cs jump 1003 2>&1); status=$?
 check "jump outside tmux fails clearly" "1:no pane" "$status:$(grep -o 'no pane' <<<"$out")"

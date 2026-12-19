@@ -80,12 +80,20 @@ sessions_json() {
             started_at: $started,
             age_seconds: ($now - $started),
             kind,
+            suspended_pids: [],
             tmux: (if $pane then
                      {pane_id: $pane.pane_id, session: $pane.session, window_index: $pane.window_index, window_name: $pane.window_name,
                       # tmux names an unnamed window after the running binary, which for claude is its version number
                       label: (if $pane.auto_named then "\($pane.session):\($pane.window_index)" else $pane.window_name end)}
                    else null end)
           })
+    # A session suspended with Ctrl-Z and then resumed has two processes; show it once, on the live row
+    | group_by(.session_id)
+    | map(map(select(.state != "suspended")) as $live
+          | if ($live | length) > 0 and ($live | length) < length
+            then [map(select(.state == "suspended") | .pid)] as [$stopped] | $live | map(.suspended_pids = $stopped)
+            else . end)
+    | flatten
     | sort_by($rank[.state] // 4, .started_at)
   ' <<<"$agents"
 }
@@ -97,7 +105,9 @@ rows() {
              elif . < 86400 then "\(. / 3600 | floor)h" else "\(. / 86400 | floor)d" end;
     ["", "STATE", "AGE", "WINDOW", "PROJECT", "BRANCH", "TITLE"],
     (.[] | [.pid, .state, (.age_seconds | age), (.tmux.label // "-"), .project, (.branch // "-"),
-            ((.title // "")[:70] + (if .waiting_for then "  (\(.waiting_for))" else "" end))])
+            ((.title // "")[:70]
+             + (if .waiting_for then "  (\(.waiting_for))" else "" end)
+             + (.suspended_pids | length | if . > 0 then "  (+\(.) suspended)" else "" end))])
     | @tsv'
 }
 
@@ -181,10 +191,10 @@ jump() {
   local id=$1 json match pane
   [[ -n $id ]] || die "usage: claude-sessions jump <pid or session id>"
   json=$(sessions_json) || exit 1
-  # A session id can belong to two processes (one suspended); prefer the live one
+  # A folded suspended copy's pid leads to its live row, which shares its pane
   match=$(jq -c --arg id "$id" '
-    map(select((.pid | tostring) == $id or (.session_id // "" | startswith($id))))
-    | sort_by(.state == "suspended") | first // empty' <<<"$json")
+    map(select(([.pid] + .suspended_pids | map(tostring) | index($id)) or (.session_id // "" | startswith($id))))
+    | first // empty' <<<"$json")
   [[ -n $match ]] || die "no running session matches $id"
   pane=$(jq -r '.tmux.pane_id // empty' <<<"$match")
   [[ -n $pane ]] || die "that session isn't running in tmux, so there's no pane to jump to"

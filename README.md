@@ -7,15 +7,16 @@ A companion to [claude-code-notify](https://github.com/adkein/claude-code-notify
 ```
 STATE      AGE  WINDOW  PROJECT     BRANCH         TITLE
 waiting    2m   api     my-project  fix-login-bug  Fix login redirect loop  (input needed)
-idle       9m   docs    handbook    update-readme  Update install section
+idle       9m   docs    handbook    update-readme  Update install section  (+1 suspended)
 working    14s  web     frontend    main           Refactor nav component
-suspended  1d   api     my-project  fix-login-bug  Fix login redirect loop
+suspended  1d   work:4  scratch     main           Old experiment
 ```
 
 - **Sorted by urgency:** `waiting` (needs your answer or approval), then `idle` (finished responding), `working`, and `suspended`. Within each group, oldest first.
 - **WINDOW** is the tmux window the session runs in. A window tmux named on its own is named after the `claude` binary (a version number), so those show `session:index` instead.
 - **AGE** is the time since the session started.
-- **suspended** marks a session stopped with Ctrl-Z. Its process is still around, often next to a newer copy of the same session started with `claude --resume`.
+- **working** includes a session whose shell command is still running, even if Claude itself is waiting. A row stuck on `working` may be holding a command that hung.
+- **suspended** marks a session stopped with Ctrl-Z. Its process is still around. If you then resumed the same session (`claude --resume`), the suspended copy is folded into the live row as `(+1 suspended)`. Bring it back with `fg` in that pane, or end it with `kill <pid>`. `--json` lists those pids as `suspended_pids`.
 
 ## How it works
 
